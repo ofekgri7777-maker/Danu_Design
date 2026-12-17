@@ -13,7 +13,7 @@ ASSETS = json.loads(Path(assets_path).read_text())
 PROJECT = DATA["project"]
 STUDIO = DATA["studio"]
 SAMPLES = DATA["samples"]
-RESOLUTION = (1280, 720) if SAMPLES <= 32 else (1920, 1080)
+RESOLUTION = (1280, 720) if SAMPLES <= 32 else (1920, 1080) if SAMPLES <= 128 else (2560, 1440)
 bounds = DATA["dims_mm"]
 DIMS = tuple(bounds[axis] / 1000 for axis in ("W","D","H"))
 WALL_Y = max(
@@ -98,13 +98,14 @@ def make_material(key, spec):
         wave.wave_type = "BANDS"
         wave.bands_direction = "X" if vertical else "Z"
         wave.inputs["Scale"].default_value = 5.0
-        wave.inputs["Distortion"].default_value = 10.0
+        wave.inputs["Distortion"].default_value = 6.0
         wave.inputs["Detail"].default_value = 10.0
         ramp = nt.nodes.new("ShaderNodeValToRGB")
-        ramp.color_ramp.elements[0].color = hex_rgba(spec["hex"], 0.62)
+        ramp.color_ramp.elements[0].color = hex_rgba(spec["hex"], 0.82)
         ramp.color_ramp.elements[1].color = hex_rgba(spec["hex"], 1.0)
         bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.05
+        bump.inputs["Strength"].default_value = 0.16
+        bump.inputs["Distance"].default_value = 0.00025
         nt.links.new(coord.outputs["Object"], mapping.inputs["Vector"])
         nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
         nt.links.new(wave.outputs["Fac"], ramp.inputs["Fac"])
@@ -138,7 +139,8 @@ def add_box(name, mat, size, loc, bevel=0.001, shape="box"):
     if bevel:
         mod = ob.modifiers.new("Bevel 1mm", "BEVEL")
         mod.width = bevel
-        mod.segments = 2
+        mod.segments = 3
+        mod.harden_normals = True
         mod.limit_method = "ANGLE"
     return ob
 
@@ -285,13 +287,25 @@ area_light("Rim", (s * 0.4, s * 0.8 - d, s * 1.6), s * 0.8, 45 * s * s)
 
 world = bpy.data.worlds.new("WC_World")
 world.use_nodes = True
-world.node_tree.nodes["Background"].inputs[1].default_value = 0.12
+background = world.node_tree.nodes["Background"]
+background.inputs[0].default_value = (0.72, 0.81, 1.0, 1.0)
+background.inputs[1].default_value = 0.30
+if STUDIO != "studio":
+    area_light("Soft daylight", (-s * 0.9, -s * 0.35, s * 0.85), s * 0.95, 35 * s * s)
 scene.world = world
 
 # ------------------------------------------------------------ render
 scene.render.engine = "CYCLES"
 scene.cycles.samples = SAMPLES
-scene.cycles.use_denoising = False
+scene.cycles.use_denoising = True
+scene.cycles.use_adaptive_sampling = True
+scene.cycles.adaptive_threshold = 0.025 if SAMPLES <= 32 else 0.012 if SAMPLES <= 128 else 0.006
+scene.cycles.max_bounces = 12
+scene.cycles.diffuse_bounces = 6
+scene.cycles.glossy_bounces = 6
+scene.cycles.transmission_bounces = 8
+scene.cycles.sample_clamp_indirect = 5.0
+scene.render.resolution_percentage = 100
 scene.render.resolution_x, scene.render.resolution_y = RESOLUTION
 try:
     prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -304,7 +318,7 @@ try:
                     x.use = x.type == dev
                 scene.cycles.device = "GPU"
                 break
-        except TypeError:
+        except (TypeError, RuntimeError, ValueError):
             continue
 except Exception as e:
     print("GPU not available, rendering on CPU:", e)
@@ -314,6 +328,10 @@ for vt in ("AgX", "Filmic"):
         break
     except TypeError:
         continue
+
+# Keep neutral color management for catalog finishes.
+scene.view_settings.exposure = 0.0
+scene.view_settings.gamma = 1.0
 
 print("WoodCraft scene ready:", len(PARTS), "parts. Press F12 to render.")
 
